@@ -214,6 +214,25 @@ func TestRXBlipAB8s(t *testing.T) {
 	}
 }
 
+// A lone failed connection of A some time before an 8 s blip is not the blip's first
+// evidence: the blip still waits for its confirm and is not degraded (it was, with the
+// lone failure taken for "bad for over 10 s": the flake of BlipAB8s on a loaded machine).
+func TestRXBlipA8sAfterLoneFailure(t *testing.T) {
+	const blip, d = 100 * time.Second, 8 * time.Second
+	for _, lead := range []time.Duration{20 * time.Second, 45 * time.Second} {
+		t.Run(lead.String(), func(t *testing.T) {
+			r := rxRunScenario(t, rxScenario{down: func(m string, at time.Duration) bool {
+				return m == "A" && ((at >= blip-lead && at < blip-lead+time.Second) || (at >= blip && at < blip+d))
+			}, dur: 240 * time.Second})
+			r.summary(t, []time.Duration{blip}, d)
+			assert.Equal(t, 0, r.failed)
+			assert.Equal(t, 0, r.degrades["A"])
+			assert.Equal(t, 1, rxLogCount(r.logs, "fb: A transient, not degraded ("))
+			assert.LessOrEqual(t, r.offA(blip, blip+140*time.Second), 12*time.Second)
+		})
+	}
+}
+
 // blip-a-20s: each blip outlasts the confirm and is degraded; A is back at most 50 s
 // after the blip ends (hold twice the bad time, 3 rounds at 10 s), no backoff.
 func TestRXBlipA20s(t *testing.T) {

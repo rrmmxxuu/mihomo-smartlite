@@ -444,18 +444,26 @@ func (s *rxFb) cue(m C.Proxy, why string, rescuer C.Proxy) {
 	}
 }
 
+// rxEpisodeGap: member proofs further apart than this are not one bad episode.
+const rxEpisodeGap = 10 * time.Second
+
 // enqueueLocked queues a verification of m; it reports whether the caller must start a
 // worker for it.
 func (s *rxFb) enqueueLocked(ms *rxMember, m C.Proxy, why string, rescuer C.Proxy) bool {
 	ms.verifying = true // suspect from now on, also while it waits in the queue
 	ms.verifyID++
-	// the episode's first evidence: this cue, or a member proof of it before (one after
-	// the end of the last episode)
+	// the episode's first evidence: this cue, or the oldest of the member proofs leading
+	// up to it without a gap over rxEpisodeGap (and after the end of the last episode). A
+	// lone failure half a minute before says nothing of the time between: with it as the
+	// first evidence an 8 s blip skipped the confirm
 	ms.badSince = s.now()
-	for _, p := range ms.proofs {
-		if p.at.After(ms.epEnd) && p.at.Before(ms.badSince) {
-			ms.badSince = p.at
+	for i := len(ms.proofs) - 1; i >= 0; i-- {
+		p := ms.proofs[i]
+		if !p.at.After(ms.epEnd) || ms.badSince.Sub(p.at) > rxEpisodeGap {
 			break
+		}
+		if p.at.Before(ms.badSince) {
+			ms.badSince = p.at
 		}
 	}
 	s.vqueue = append(s.vqueue, rxVerifyJob{m: m, id: ms.verifyID, gen: s.gen, coolGen: s.coolGen.Load(), why: why, rescuer: rescuer})

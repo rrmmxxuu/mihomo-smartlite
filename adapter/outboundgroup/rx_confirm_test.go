@@ -93,6 +93,38 @@ func TestRXConfirmBypass(t *testing.T) {
 	assert.Equal(t, e2.clk.Now(), st.badSince)
 }
 
+// The first evidence is the oldest proof of an unbroken run up to the cue: proofs at most
+// rxEpisodeGap apart are one episode (bypass), an older lone one is not part of it.
+func TestRXConfirmEpisodeGap(t *testing.T) {
+	m1, m2 := rxLeaf("m1", rxRefused, 100), rxLeaf("m2", rxRefused, 100)
+	e := newRXDeg(t, rxDegOpt, m1, m2).gate()
+	e.pr.set("m1", 0, "m2", 80)
+	e.s.memberCue(m1, "a.example", m2)
+	e.clk.Add(rxEpisodeGap + time.Second)
+	e.cue(m1, nil)
+	st := e.member(m1)
+	assert.NotEqual(t, rxDegraded, st.state, "a lone proof 11 s ago: the confirm is waited for")
+	assert.NotNil(t, st.confirm)
+	assert.Equal(t, e.clk.Now(), st.badSince)
+
+	m3, m4 := rxLeaf("m3", rxRefused, 100), rxLeaf("m4", rxRefused, 100)
+	e2 := newRXDeg(t, rxDegOpt, m3, m4).gate()
+	e2.pr.set("m3", 0, "m4", 80)
+	e2.s.memberCue(m3, "a.example", m4) // lone, not in the run
+	e2.clk.Add(20 * time.Second)
+	first := e2.clk.Now()
+	for i := 0; i < 3; i++ { // one service: no verification of its own
+		e2.s.memberCue(m3, "b.example", m4)
+		if i < 2 {
+			e2.clk.Add(6 * time.Second)
+		}
+	}
+	e2.cue(m3, nil)
+	st = e2.member(m3)
+	assert.Equal(t, rxDegraded, st.state, "failing for 12 s without a gap: no confirm")
+	assert.Equal(t, first, st.badSince)
+}
+
 // Negative: the confirm finds the member failing but no control passing (the problem
 // is wider now): not degraded.
 func TestRXConfirmControlFails(t *testing.T) {

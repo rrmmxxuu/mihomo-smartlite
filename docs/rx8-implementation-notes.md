@@ -653,7 +653,7 @@ rx url-test 的状态（选中的节点、score window、按节点的 suspect/re
 ### 修改 1：确认门（rx_degrade.go `verify`/`confirmDue`/`runConfirm`）
 
 - 验证判定成员坏（所有路径失败，后面有成员作对照通过）时不立即降级，而是安排一次确认，时间是"本次坏的第一个证据" + `rxDegradeConfirm` = 10 s。日志：`fb: A failed for 2 targets, verified: 1/1 failed [failed], control B 150 ms: degraded if still failing in 9s`。
-- 第一个证据 `badSince`：入队验证的那条线索，或之前一分钟内的成员证据（memberCue 的记录），只取上一段结束（`epEnd`：否证、确认清除、返回）之后的。
+- 第一个证据 `badSince`：入队验证的那条线索，或它之前连续的成员证据（memberCue 的记录）中最早的一条，相邻间隔不超过 `rxEpisodeGap` = 10 s（§21；原来是一分钟内最早的一条），只取上一段结束（`epEnd`：否证、确认清除、返回）之后的。
 - 确认窗口内：成员保持 suspect（`verifying`），新连接从下一个成员开始（与"being verified"相同）；接力照常保护每条连接。确认对同样的路径重新测一次，路径仍全部失败时再测一次对照。
   - 仍失败且对照通过：降级（`degraded (...; still failing 10s after the first evidence [...], control ...)`）。
   - 有路径通过：不降级、不计退避，组立即回到正常选路。日志：`fb: A transient, not degraded (...; passing again 10s after the first evidence [150 ms]; 2 per-target avoidance(s) taken back)`。这一段的成员证据清空，从 `badSince` 起的按目标回避收回（这些回避是整个成员断开造成的，不是目标本身的问题）。不设否证静默期，抖动的成员下次有证据时会再次被验证。
@@ -1577,3 +1577,12 @@ pmtu-vision 不受影响：那里每个节点都坏，当前节点上的连接�
 | 8 | url-test 套 url-test 找不到真实叶子 | 当前配置没有这种嵌套 | 第二层对该成员失效（偏向不出手） | 不改，并入嵌套组议题 |
 | 9 | 作废的回切轮次仍续期回避 | 罕见（握手期间恰好换节点） | 一个目标多回避 10 min | 不改 |
 | 10 | 计数检查与断开之间的微秒窗口 | 极罕见 | 一个刚回复的请求被断，应用重试 | 不改 |
+
+## 21. 孤立的旧失败不算这次故障的第一个证据（2026-12-25）
+
+- 现象：CI 上 `TestRXBlipAB8s`/`TestRXBlipAB20s` 偶发失败（v1.19.36 的发布因此失败一次）。CPU 争用时 144 次失败 5 次，空闲时不出现；v1.19.35 基线上也有。
+- 原因：`enqueueLocked` 把 60 s 内最早的一条成员证据当作 `badSince`。断线前 26–42 s 有一次孤立的超时（负载高时测试里 150 ms 的预算不够），8 s 的断线就被当成"已经坏了 10 s 以上"，走直接通过，跳过确认，流量在后面的成员上约 1 分钟。不是只有测试才会遇到：真实流量里一次无关的单目标失败有同样效果。
+- 修改：从线索往回找，相邻间隔超过 `rxEpisodeGap` = 10 s 就停，只取连续的那一段。直接通过的本意"证据持续出现"不变。
+- 代价：流量很少、失败间隔超过 10 s 的真实故障，降级最多晚 10 s（期间成员是 suspect，新连接从后面的成员开始）。hold 按坏的时长算，也不再包含孤立失败之前的时间。
+- 不变：断线前 5 s 又恰好失败过一次时，确认时间从那次算起，断线还没结束就会降级。所以 CPU 争用下 BlipAB8s 仍可能极偶尔失败（修改后 216 次里 1 次，就是这种情况；修改前 144 次里 5 次）。
+- 测试：`TestRXBlipA8sAfterLoneFailure`（20 s、45 s）、`TestRXConfirmEpisodeGap`，去掉修改即失败。没有在实验室或真实环境跑过。
