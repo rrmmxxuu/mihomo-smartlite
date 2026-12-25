@@ -8,6 +8,9 @@
 # Tags start with v like upstream's, and upstream's build/test/cmfa workflows (on the smartlite commits)
 # run on any pushed v* tag. Only this job may create them: a tag pushed with GITHUB_TOKEN starts
 # no workflow. Never push a v* tag to origin by hand.
+# The smartlite branch itself is pushed with a deploy key (secret SMARTLITE_DEPLOY_KEY): GITHUB_TOKEN may
+# not push commits that change .github/workflows, and upstream releases do (v1.19.36). A deploy-key push
+# does start workflows, but upstream's only listen to branch Alpha and v* tags. Never push tags with it.
 # Assets mihomo-linux-amd64-compatible-<tag>.gz (the name
 # clash-for-linux builds from MIHOMO_DOWNLOAD_BASE + MIHOMO_VERSION) and
 # mihomo-linux-amd64-v3-<tag>.gz (OpenClash update-mihomo-core, workstation),
@@ -145,11 +148,19 @@ jobs:
         if: steps.rel.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          DEPLOY_KEY: ${{ secrets.SMARTLITE_DEPLOY_KEY }}
+          GITHUB_HOST_KEY: github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl
         run: |
           set -euo pipefail
           tag="${{ steps.rel.outputs.tag }}"
           if [ "${{ steps.tags.outputs.base }}" != "${{ steps.tags.outputs.latest }}" ]; then
-            git push --force origin HEAD:refs/heads/smartlite
+            [ -n "$DEPLOY_KEY" ] || { echo "::error::secret SMARTLITE_DEPLOY_KEY is missing"; exit 1; }
+            sshdir=$(mktemp -d)
+            trap 'rm -rf "$sshdir"' EXIT
+            (umask 077; printf '%s\n' "$DEPLOY_KEY" > "$sshdir/key")
+            printf '%s\n' "$GITHUB_HOST_KEY" > "$sshdir/known_hosts"
+            GIT_SSH_COMMAND="ssh -i $sshdir/key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$sshdir/known_hosts" \
+              git push --force "ssh://git@github.com/${GH_REPO}.git" HEAD:refs/heads/smartlite
           fi
           git tag "$tag" HEAD
           git push origin "refs/tags/$tag"
@@ -177,6 +188,28 @@ jobs:
             body="$body"$'\n\nRebase conflicts in:\n'"$(sed 's/^/- /' /tmp/conflicts.txt)"
           fi
           gh issue create --title "$title" --body "$body"
+
+  deploy-key:
+    # the key is needed only when upstream releases: notice a missing or read-only one before that.
+    # A dry run: nothing is pushed (GitHub refuses a read-only key already at the connection)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: smartlite-ci
+      - name: The deploy key can push
+        env:
+          DEPLOY_KEY: ${{ secrets.SMARTLITE_DEPLOY_KEY }}
+          GITHUB_HOST_KEY: github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl
+        run: |
+          set -euo pipefail
+          [ -n "$DEPLOY_KEY" ] || { echo "::error::secret SMARTLITE_DEPLOY_KEY is missing"; exit 1; }
+          sshdir=$(mktemp -d)
+          trap 'rm -rf "$sshdir"' EXIT
+          (umask 077; printf '%s\n' "$DEPLOY_KEY" > "$sshdir/key")
+          printf '%s\n' "$GITHUB_HOST_KEY" > "$sshdir/known_hosts"
+          GIT_SSH_COMMAND="ssh -i $sshdir/key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$sshdir/known_hosts" \
+            git push --dry-run "ssh://git@github.com/${GH_REPO}.git" HEAD:refs/heads/deploy-key-check
 
   keepalive:
     # GitHub disables schedules after 60 days without repository activity
